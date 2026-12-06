@@ -1,59 +1,67 @@
 # Handoff
-Branch: feat/phase-1-core (uncommitted; user commits)        Updated: 2026-12-06
+Branch: feat/booking-concurrency (from feat/phase-1-core 998d041; uncommitted, user commits)        Updated: 2026-12-06
 
-## Built (Phase 1 core, bookings excluded by user decision)
-- `src/lib/env.ts` Zod env (only `process.env` reader). `src/lib/result.ts` shared `{ok,data}|{ok:false,error}`, `AppError`, `parseInput`, `runUseCase`.
-- Schema `src/db/schema.ts`: users (role/status enums, soft delete, unique `lower(email)` where not deleted), sessions, memberships (`class_credits` NULL = unlimited, one active per member), gym_classes. CHECKs on periods, capacity, credits.
-- Auth `src/lib/auth/`: argon2id + dummy hash, opaque DB sessions (SHA-256 hash stored, 7d, rotate on login, revoke-all on role/status change), `assertSameOrigin`, `authz.ts` (`ROLES`, `PERMISSIONS`, `requireRole(ctx, action)`, `assertCan`).
-- Redis `src/lib/redis/`: `redisKey`/`rateLimitKey` (ip/email hashed), Lua INCR+PEXPIRE fixed window, bounded in-memory fallback.
-- `src/data/` users, memberships (`validMembershipWhere()`), classes: actor-scoped. `src/server/` use-cases take `RequestCtx`. `src/actions/` thin Server Actions. Pages: `/sign-in`, `/register`, `/admin`, `/trainer`, `/member`. `pnpm db:seed`, `pnpm db:cleanup`.
+## Built
+- Bookings: MEMBER books, cancels and lists own bookings. Never overbooked; retries never double-book or double-charge.
+- `src/data/idempotency.ts` `runIdempotent()`: key claim + work + stored response in ONE transaction; `cleanupExpiredIdempotencyKeys()`.
+- `src/data/bookings.ts`: `bookClassInTx`, `cancelOwnBookingInTx`, `listOwnBookings`, `getBooking` (role-scoped WHERE), `listClassBookings`.
+- `src/server/bookings.ts` use-cases. Routes: `POST /api/bookings`, `GET /api/bookings`, `GET /api/bookings/[id]`, `POST /api/bookings/[id]/cancel`.
+- `/member`: Book/Cancel buttons (`idempotent-button.tsx`, one key per intent). `/trainer`: confirmed attendees per own class.
 
 ## Key decisions (why)
-- Use-cases take explicit `RequestCtx` (token, origin, ip): tests run on real Postgres without Next.
-- Session reads are inside `<Suspense>`: `cacheComponents: true` requires it. No `use cache` on auth.
-- Missing Origin is rejected (Next's action check skips it). Origin compared to `APP_ORIGIN`.
-- Register strips unknown keys (form posts carry extra fields), insert hardcodes MEMBER.
-- Admin cannot change own role/status. The target userId/role are inputs of an ADMIN-only op, never the actor.
-- Redis down: per-process limiter still enforces limits (not fail-open). Full map: fail closed.
-- `drizzle.config.ts`: default import of `@next/env` was undefined under drizzle-kit; now named import.
+- **Lock scope:** `SELECT ... FOR UPDATE` on the `gym_classes` row serializes every seat change for that class. The seat count, duplicate check and insert happen under it. The membership row is locked too (credits). The locked section is a few indexed single-row statements.
+- **Lock order (book and cancel):** idempotency key row → class → booking → membership. Prevents deadlocks.
+- `SET LOCAL lock_timeout = '5s'`: a stuck wait becomes a retryable 409 `REQUEST_IN_PROGRESS`, not a hung request.
+- **Idempotency:** `INSERT ... ON CONFLICT DO NOTHING` on unique `(user_id, operation, key)`. A concurrent duplicate blocks on the index until the first commits, then replays its stored row.
+  - Same key + different payload (SHA-256 of canonical payload) → 422.
+  - The work runs in a savepoint, so a domain error (`CLASS_FULL`, `NO_CREDITS`, …) rolls back only the work and is stored and replayed.
+  - Auth, validation, rate-limit and internal errors are never stored.
+- **Key TTL 24h.** An expired key is deleted on its next use. `pnpm db:cleanup` (cron) deletes in batches; no long-running process.
+- **Credits:** `class_credits` NULL = unlimited. A booking records `credits_charged` (0/1) and `membership_id`; cancel refunds exactly that, once. Cancel is refused once the class has started (no refund for attended classes).
+- Book/cancel are MEMBER-only (no on-behalf booking). Reads: MEMBER own, TRAINER own classes, ADMIN all. Foreign ids → same 404 as missing.
+- Replayed bodies come from `jsonb`: deep-equal to the original, but key order can differ. Responses carry `Idempotent-Replayed: true`.
+- Redis is used only for the per-user rate limit (30/min, book+cancel), never for capacity.
 
 ## Files touched
-- New: `src/{lib,db,data,server,actions}/**`, `src/app/{_components,admin,member,register,sign-in,trainer}/**`, `drizzle/0000_*`, `tests/**`.
-- Modified: `src/app/{layout,page}.tsx`, `package.json` (db:seed, db:cleanup), `vitest.config.ts`, `drizzle.config.ts`, `docs/phase-1-plan.md`.
+- New: `src/data/{bookings,idempotency}.ts`, `src/server/bookings.ts`, `src/actions/bookings.ts`, `src/lib/http.ts`, `src/app/api/bookings/**`, `src/app/member/idempotent-button.tsx`, `tests/bookings/*`, `drizzle/0001_flippant_ink.sql` + meta.
+- Modified: `src/db/schema.ts`, `src/lib/result.ts` (booking error codes), `src/lib/auth/authz.ts` (booking permissions), `src/db/cleanup.ts`, `src/app/{member,trainer}/page.tsx`.
 
 ## Env vars / migrations added
-- No new env vars. Local `.env` (gitignored) moved to Postgres **5433** / Redis **6381**: 5432/6379 belong to another project's containers.
-- Migration `drizzle/0000_careless_mole_man.sql` (applied to dev `gym`; tests auto-create `gym_test` and migrate).
-- Dev seed users `admin@ trainer@ trainer2@ member@ member2@gym.local`, password `gym-dev-password` (dev only).
+- No new env vars. (Local `.env` still uses Postgres 5433 / Redis 6381.)
+- Migration `0001_flippant_ink.sql` (applied to dev `gym`):
+  - `bookings`: partial unique `(class_id, member_id) WHERE status='confirmed'`, index `(member_id, created_at)`, CHECKs on cancelled_at/status and credits_charged.
+  - `idempotency_keys`: unique `(user_id, operation, key)`, index `expires_at`.
+  - Enums `booking_status`, `idempotency_operation`.
 
-## Checks (run 2026-12-06, feat/phase-1-core, working tree)
-- lint: PASS / typecheck: PASS / test: PASS (7 files, 60 tests, real Postgres + Redis) / `next build`: PASS.
-- EXPLAIN (seqscan off): login → `users_email_lower_uq`; session → `sessions_token_hash_uq`; revoke-all → `sessions_user_id_idx`; cleanup → `sessions_expires_at_idx`; membership → `memberships_one_active_per_member_uq`; upcoming → `gym_classes_starts_at_idx`; trainer → `gym_classes_trainer_starts_idx`.
-- security-audit: no Critical/High. 2 Medium + 3 Low open (see Known gaps).
+## Checks (run 2026-12-06 on this branch, working tree)
+- lint: PASS / typecheck: PASS / test: PASS (12 files, 89 tests, real Postgres + Redis) / `next build`: PASS.
+- **Mutation check:** with the class `FOR UPDATE` removed, the concurrency tests FAIL (10 booked into 3 seats, 11 into 1). Restored and verified identical.
+- **HTTP smoke on `next dev`:** 201 → replay 201 → 422 reused key → 400 no key → 403 no Origin → 401 anon → 404 for another member's and another trainer's booking → cancel 200 → replay 200.
+- **EXPLAIN (seqscan off):** seat count = index-only scan on the partial unique; dup check same index; member list → `bookings_member_created_idx`; key lookup → `idempotency_keys_user_op_key_uq`; class lock → pkey; cleanup → `expires_at` idx.
+- **security-audit:** no Critical/High (see Known gaps).
 
-## Manual Test (`pnpm db:seed`, `pnpm dev`, http://localhost:3000)
+## Manual Test (`pnpm db:seed`, `pnpm dev`; Morning HIIT has 3 seats, member@ has 10 credits)
 | Role | Steps | Expected |
 |---|---|---|
-| Anon | Open `/admin`, `/trainer`, `/member` | Redirect to `/sign-in` |
-| Anon | `/register` with a new email + 10+ char password | Redirect to `/sign-in`; new user is MEMBER |
-| Anon | Register POST with an extra `role=ADMIN` field (devtools) | Account created as MEMBER |
-| Anon | Sign in with an unknown email, then a wrong password | Same "Invalid email or password." for both |
-| Anon | 6 wrong logins for one email | 6th: "Too many attempts…" |
-| ADMIN | Sign in admin@ → `/admin`; set member2@ role to TRAINER | Saved; member2@'s open session is signed out |
-| ADMIN | Disable member@ while member@ is signed in elsewhere | member@ is redirected to sign-in on next request |
-| ADMIN | Change own role/status | "You cannot change your own role or status." |
-| TRAINER | trainer@ → `/trainer` | Only Morning HIIT + Strength 101 (not trainer2@'s Yoga) |
-| TRAINER | Open `/admin` | "You do not have access to this page." |
-| MEMBER | member@ → `/member` | class_pack, 10 credits, upcoming classes |
-| MEMBER | Open `/admin` or `/trainer` | Access message, no data |
+| MEMBER | member@ → `/member` → Book "Morning HIIT" | "Booked."; credits 9; listed under My bookings |
+| MEMBER | Double-click Book on another class | One booking, one credit deducted |
+| MEMBER | Cancel the booking twice (two tabs) | One "Cancelled.", other "already cancelled"; credit refunded once |
+| MEMBER | Fill Morning HIIT with 3 members, then a 4th books | "This class is full." (no seat numbers) |
+| MEMBER | member2@ curl `GET /api/bookings/<member@'s id>` and `POST …/cancel` | 404 "Booking not found." for both |
+| MEMBER | curl `POST /api/bookings` without `Idempotency-Key` / reuse a key for another class | 400 VALIDATION / 422 IDEMPOTENCY_KEY_REUSED |
+| MEMBER | Repeat a POST with the same key | Same body, header `Idempotent-Replayed: true` |
+| MEMBER | Body with extra `"memberId": "<other>"` | Ignored; booking belongs to the caller |
+| TRAINER | trainer@ → `/trainer` | Attendee emails for own classes only |
+| TRAINER | trainer2@ `GET /api/bookings/<member@'s HIIT booking>` | 404 |
+| TRAINER/ADMIN | `POST /api/bookings` | 403 FORBIDDEN |
+| Anon | `POST /api/bookings` | 401 |
 
-## Known gaps (audit findings; fixes proposed, awaiting approval)
-- **Medium** `src/lib/next-ctx.ts:13`: IP comes from the client-spoofable `X-Forwarded-For`. Rotating it bypasses the per-IP login/register limits (argon2 CPU cost, credential stuffing across emails). Without a proxy every request lands in one "unknown" bucket (`src/server/auth.ts:42,58`). Fix: `TRUST_PROXY` env flag; skip the IP limit when the IP is unknown.
-- **Medium** `src/db/seed.ts:26`: the seed refuses only when NODE_ENV is exactly `production`; an unset NODE_ENV on a real DB would create known-password admins. Fix: also refuse unless the DATABASE_URL host is localhost/127.0.0.1.
-- **Low** `src/server/auth.ts:59`: the per-email limit lets anyone lock a user out for 15 min (accepted tradeoff).
-- **Low** `src/data/users.ts:50`: register CONFLICT reveals that an email exists (no email flow to hide it).
-- **Low** `src/lib/redis/rate-limit.ts:66`: the fallback limit is per instance, so N instances allow N× the attempts.
-- Carried over: `master` vs `main` naming undecided; GitHub branch protection unconfirmed; `experimental.agentFeedback` still on; local `master` behind origin.
+## Known gaps
+- **Low** `src/lib/http.ts:9`: the body is read fully before the 4 KB check. Fix: reject on `Content-Length` first.
+- **Low** `src/data/bookings.ts:206`: trainers see attendee emails of their own classes (intended; confirm the privacy policy).
+- **Low:** each member can create up to 30 key rows/min, kept 24h. Bounded by rate limit + TTL; schedule `pnpm db:cleanup`.
+- Still open from Phase 1 (Medium, awaiting approval): spoofable `X-Forwarded-For` for per-IP limits (`src/lib/next-ctx.ts:13`); the seed only refuses when NODE_ENV=production (`src/db/seed.ts:26`).
+- Carried over: `master` vs `main` naming, GitHub branch protection, `experimental.agentFeedback`, local `master` behind origin.
 
 ## Next step (one exact action)
-User commits + pushes `feat/phase-1-core`. Then: `git switch -c feat/booking-concurrency --no-track` and implement Stage B of the approved plan (`~/.claude/plans/jolly-enchanting-wall-of-*.md`).
+User reviews `git diff` + `git status`, then commits and pushes `feat/booking-concurrency` and opens a PR into `master`.
