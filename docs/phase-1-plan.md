@@ -4,6 +4,11 @@ Source: user's Phase 1 spec + plan approved 2026-12-06. Follow `CLAUDE.md` and `
 Work only on `feat/phase-1-core`. Look up current Drizzle, Next.js 16.5 (`node_modules/next/dist/docs/`) and Zod 4 docs before using their APIs.
 Pages stay minimal: sign-in, register, one protected page per role. Effort goes to logic and security.
 
+> **Scope change (2026-12-06, user decision):** bookings moved out of Phase 1 into `feat/booking-concurrency`:
+> the `bookings` table and its indexes, book/cancel/list-bookings ops, trainer "class bookings", and
+> `GET /api/bookings/[id]`. That branch adds idempotency keys and membership credits
+> (`memberships.class_credits` already exists here). Everything else below was built on `feat/phase-1-core`.
+
 ## Steps
 1. `docker compose up -d`; copy `.env.example` to `.env`.
 2. `src/lib/env.ts`: Zod env (DATABASE_URL, REDIS_URL optional, NODE_ENV, APP_ORIGIN). Only place that reads `process.env`.

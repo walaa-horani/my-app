@@ -14,7 +14,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate"
+    "db:migrate": "drizzle-kit migrate",
+    "db:seed": "tsx --env-file=.env --conditions=react-server src/db/seed.ts",
+    "db:cleanup": "tsx --env-file-if-exists=.env --conditions=react-server src/db/cleanup.ts"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",

@@ -1,8 +1,8 @@
-import nextEnv from "@next/env";
+import { loadEnvConfig } from "@next/env";
 import { defineConfig } from "drizzle-kit";
 
 // Load .env* the same way Next.js does (drizzle-kit runs outside the Next runtime).
-nextEnv.loadEnvConfig(process.cwd());
+loadEnvConfig(process.cwd());
 
 const url = process.env.DATABASE_URL;
 if (!url) {
