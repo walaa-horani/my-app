@@ -9,6 +9,16 @@ export const ERROR_CODES = {
   NOT_FOUND: 404,
   VALIDATION: 400,
   CONFLICT: 409,
+  // Bookings (409 = state conflict; messages never include seat counts or other members' data).
+  CLASS_FULL: 409,
+  ALREADY_BOOKED: 409,
+  ALREADY_CANCELLED: 409,
+  CANCEL_WINDOW_CLOSED: 409,
+  NO_ACTIVE_MEMBERSHIP: 409,
+  NO_CREDITS: 409,
+  // Idempotency.
+  REQUEST_IN_PROGRESS: 409,
+  IDEMPOTENCY_KEY_REUSED: 422,
   RATE_LIMITED: 429,
   INTERNAL: 500,
 } as const;

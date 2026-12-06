@@ -15,6 +15,14 @@ const PERMISSIONS = {
   "classes:listOwn": [ROLES.TRAINER],
   "classes:listUpcoming": [ROLES.ADMIN, ROLES.TRAINER, ROLES.MEMBER],
   "membership:readOwn": [ROLES.MEMBER],
+  // Book/cancel are for the member themselves only; no on-behalf booking in this feature.
+  "bookings:create": [ROLES.MEMBER],
+  "bookings:cancelOwn": [ROLES.MEMBER],
+  "bookings:listOwn": [ROLES.MEMBER],
+  // Read one booking: MEMBER own, TRAINER bookings in own classes, ADMIN all (scope in the query).
+  "bookings:read": [ROLES.ADMIN, ROLES.TRAINER, ROLES.MEMBER],
+  // List a class's bookings: TRAINER own classes, ADMIN all.
+  "bookings:listForClass": [ROLES.ADMIN, ROLES.TRAINER],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Action = keyof typeof PERMISSIONS;

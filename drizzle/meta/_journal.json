@@ -8,6 +8,13 @@
       "when": 1796551634819,
       "tag": "0000_careless_mole_man",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796552981600,
+      "tag": "0001_flippant_ink",
+      "breakpoints": true
     }
   ]
 }
